@@ -13,9 +13,10 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      - uses: ./.github/actions/deployer-key
+        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
       - run: npx hardhat build
       - run: node scripts/deploy.mjs
-        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
       - run: node scripts/export-web.mjs && npx vite build
       - run: node scripts/snapshot.mjs
       - name: Commit

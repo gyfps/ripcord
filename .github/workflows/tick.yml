@@ -14,18 +14,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
+        if: hashFiles('deployments/bscTestnet.json') != ''
         with: { node-version: 22, cache: npm }
       - run: npm ci
+        if: hashFiles('deployments/bscTestnet.json') != ''
+      - uses: ./.github/actions/deployer-key
+        if: hashFiles('deployments/bscTestnet.json') != ''
+        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
       - run: npx hardhat build
+        if: hashFiles('deployments/bscTestnet.json') != ''
       - name: Demo market
+        if: hashFiles('deployments/bscTestnet.json') != ''
         run: node scripts/market.mjs || true
-        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
       - name: Keeper
+        if: hashFiles('deployments/bscTestnet.json') != ''
         run: node scripts/keeper.mjs || true
-        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
       - name: Board data
+        if: hashFiles('deployments/bscTestnet.json') != ''
         run: node scripts/snapshot.mjs
       - name: Commit
+        if: hashFiles('deployments/bscTestnet.json') != ''
         run: |
           git config user.name "ripcord-bot"
           git config user.email "ripcord-bot@users.noreply.github.com"

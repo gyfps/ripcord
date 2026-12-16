@@ -1,0 +1,19 @@
+name: deployer key
+description: >
+  Loads the demo's testnet-only signing key. It is created inside GitHub Actions on the first run and kept in the
+  Actions cache, so it never exists outside GitHub. A DEPLOYER_KEY repository secret, if set, takes precedence.
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@v4
+      with: { path: .keys, key: ripcord-deployer-v1 }
+    - if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: mkdir -p .keys && node -e "process.stdout.write(require('viem/accounts').generatePrivateKey())" > .keys/deployer
+    - if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with: { path: .keys, key: ripcord-deployer-v1 }
+    - shell: bash
+      run: |
+        if [ -z "$DEPLOYER_KEY" ]; then k=$(cat .keys/deployer); echo "::add-mask::$k"; echo "DEPLOYER_KEY=$k" >> "$GITHUB_ENV"; fi

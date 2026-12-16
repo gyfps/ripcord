@@ -7,3 +7,4 @@ coverage/
 deployments/localhost.json
 docs/data/state.local.json
 *.key
+.keys/

@@ -1,0 +1,25 @@
+# Ripcord
+
+> Encrypted stop-loss, take-profit and trailing-stop orders for BNB Chain memecoins, built on Zama FHE (FHEVM v0.14).
+> Trigger levels are euint64 ciphertexts; checks reveal one bit (fire or hold) through Zama's threshold KMS.
+
+Network: BNB Smart Chain testnet (chain 97). Addresses: https://github.com/gyfps/ripcord/blob/main/deployments/bscTestnet.json
+Prices: USD with 12 decimals per whole token (1e12 = $1), uint64.
+
+## For an agent that holds tokens
+1. Encrypt three euint64 values for the Ripcord contract and your address with @zama-fhe/sdk (`sdk.encrypt`):
+   stop (0 = off), target (2^64-1 = off), trail factor = 10000 - distance in bps (0 = off).
+2. Approve the token, then call `place(token, amount, stop, target, trail, inputProof, slippageBps)`.
+3. Read your levels with `sdk.decryption.decryptValues` on `order(id).stop/.target/.trail` (needs your signature).
+4. `cancel(id)` returns the escrow. `move(id, stop, target, trail, proof)` replaces the levels.
+
+## For an agent that wants keeper fees (0.1% of each fill)
+- `pokeable(id)` → (ok, price). If ok, call `poke(id)`.
+- Then `sdk.decryption.decryptPublicValues([order(id).pending])` → { clearValues, decryptionProof }
+  and call `settle(id, clearValues[pending], decryptionProof)`.
+- `pull(id)` sells the rest of a fired order whose sale did not clear its floor.
+Reference keeper: https://github.com/gyfps/ripcord/blob/main/scripts/keeper.mjs
+
+## Docs
+- README: https://github.com/gyfps/ripcord
+- Contract: https://github.com/gyfps/ripcord/blob/main/contracts/Ripcord.sol

@@ -32,7 +32,7 @@
         <div class="hero-copy">
           <h1>Stop-losses bots can’t see.</h1>
           <p class="lede">
-            Ripcord keeps your stop-loss and take-profit prices encrypted on BNB Chain. The contract checks them with Zama’s
+            Ripcord keeps your stop-loss, take-profit and trailing-stop levels encrypted on BNB Chain. The contract checks them with Zama’s
             fully homomorphic encryption, so nobody can see where your exit sits. Not before it fires, and not after.
           </p>
           <div class="cta">
@@ -58,8 +58,9 @@
               <div><dt>Size</dt><dd id="hero-size">4,200,000</dd></div>
               <div><dt>Stop</dt><dd class="cipher" id="hero-stop">0x8a3c41f0b2…</dd></div>
               <div><dt>Target</dt><dd class="cipher" id="hero-target">0x77ab9d03e1…</dd></div>
+              <div><dt>Trailing distance</dt><dd class="cipher" id="hero-trail">0x51e08c7a44…</dd></div>
             </dl>
-            <p class="note">Both prices are ciphertexts. Whether it is a stop, a target or both is hidden too.</p>
+            <p class="note">All three are ciphertexts. Whether it is a stop, a target, a trailing stop or a mix is hidden too.</p>
           </article>
         </div>
       </section>
@@ -113,7 +114,7 @@
                   <th>Token</th>
                   <th class="num">Size</th>
                   <th class="num">Placed at</th>
-                  <th>Stop and target</th>
+                  <th>Stop · target · trail</th>
                   <th class="num">Checks</th>
                   <th>Status</th>
                 </tr>
@@ -165,6 +166,10 @@
                 <span class="muted" id="o-tgt-label">50% above</span>
                 <input id="o-tgt" type="range" min="5" max="300" step="5" value="50" />
               </label>
+              <label class="toggle"><input type="checkbox" id="o-trail-on" /> Trailing stop
+                <span class="muted" id="o-trail-label">15% below the highest price</span>
+                <input id="o-trail" type="range" min="3" max="40" step="1" value="15" />
+              </label>
             </div>
             <p class="private" id="o-preview">Your levels are encrypted in this browser before they are sent.</p>
             <button class="btn primary" id="place" disabled>Encrypt and place</button>
@@ -190,13 +195,15 @@
         <ol class="steps">
           <li>
             <h3>Encrypt</h3>
-            <p>Your browser encrypts a stop price and a target price under Zama’s network key and escrows your tokens with
-              them. Turning one off means encrypting 0 or the maximum, so nobody can tell which kind of order it is.</p>
+            <p>Your browser encrypts a stop price, a target price and a trailing distance under Zama’s network key and
+              escrows your tokens with them. Turning one off means encrypting 0 or the maximum, so nobody can tell which
+              kind of order it is.</p>
           </li>
           <li>
             <h3>Check on new extremes</h3>
             <p>When the token’s 2-minute average price makes a new low or a new high since the last check, anyone can poke
-              the order. The contract compares both levels with that price under FHE and gets one encrypted bit: fire or hold.</p>
+              the order. On a new high a trailing stop climbs under FHE. Then the contract compares the levels with the
+              price and gets one encrypted bit: fire or hold.</p>
           </li>
           <li>
             <h3>Reveal one bit</h3>
@@ -215,8 +222,8 @@
           <table>
             <thead><tr><th>Information</th><th>Who can see it</th></tr></thead>
             <tbody>
-              <tr><td>Your stop price and target price</td><td>Only you, after signing a decryption permit</td></tr>
-              <tr><td>Whether the order is a stop, a target or both</td><td>Only you</td></tr>
+              <tr><td>Your stop price, target price and trailing distance</td><td>Only you, after signing a decryption permit</td></tr>
+              <tr><td>Whether the order is a stop, a target, a trailing stop or a mix</td><td>Only you</td></tr>
               <tr><td>The result of each check</td><td>Everyone. One bit, at a price that was already a new low or high</td></tr>
               <tr><td>Your address, the token and the size</td><td>Everyone (the escrow is a plain token transfer)</td></tr>
               <tr><td>The sale, once it fires</td><td>Everyone. The level that triggered it is still not published</td></tr>

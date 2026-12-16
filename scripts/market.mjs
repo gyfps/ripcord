@@ -65,25 +65,28 @@ async function placeHidden(bot, token) {
   const held = await rd(token.address, T, 'balanceOf', [me]);
   if (held === 0n) return;
   const price = await rd(CURVE, C, 'twap', [token.address, d.twapWindow]);
-  const useStop = Math.random() < 0.8;
-  const useTarget = !useStop || Math.random() < 0.55;
+  const useTrail = Math.random() < 0.3;
+  const useStop = !useTrail && Math.random() < 0.8;
+  const useTarget = (!useStop && !useTrail) || Math.random() < 0.5;
   const stop = useStop ? (price * BigInt(Math.floor(rnd(70, 94)))) / 100n : 0n;
   const target = useTarget ? (price * BigInt(Math.floor(rnd(112, 165)))) / 100n : maxUint64;
+  const trail = useTrail ? BigInt(Math.floor(rnd(80, 93)) * 100) : 0n;
   const sdk = await zama(bot);
   const { encryptedValues, inputProof } = await sdk.encrypt({
     values: [
       { value: stop, type: 'euint64' },
       { value: target, type: 'euint64' },
+      { value: trail, type: 'euint64' },
     ],
     contractAddress: RIPCORD,
     userAddress: me,
   });
-  const amount = (held * BigInt(Math.floor(rnd(20, 50)))) / 100n;
+  const amount = (held * BigInt(Math.floor(rnd(10, 30)))) / 100n;
   await send(bot, {
     address: RIPCORD,
     abi: R,
     functionName: 'place',
-    args: [token.address, amount, encryptedValues[0], encryptedValues[1], inputProof, 1500],
+    args: [token.address, amount, encryptedValues[0], encryptedValues[1], encryptedValues[2], inputProof, 1500],
   });
   log.push(`${token.symbol}: hidden order placed`);
 }

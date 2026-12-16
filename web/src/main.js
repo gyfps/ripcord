@@ -60,6 +60,7 @@ function fmtAmount(wei, decimals = 18) {
 const usd = (n) => '$' + Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
 const short = (h) => (h && h !== '0x' ? `${h.slice(0, 6)}…${h.slice(-4)}` : '–');
 const shortCt = (h) => (h && h !== '0x' ? `${h.slice(0, 12)}…` : '–');
+const tinyCt = (h) => (h && h !== '0x' ? `${h.slice(2, 8)}…` : '–');
 
 function ago(t) {
   const s = Math.max(0, Math.floor(Date.now() / 1000 - t));
@@ -126,7 +127,7 @@ function renderStats() {
   const orders = Object.values(state.orders);
   $('st-armed').textContent = orders.filter((o) => o.status === 'Active' || o.status === 'Checking').length;
   $('st-checks').textContent = state.stats.checks.toLocaleString('en-US');
-  $('st-fired').textContent = state.stats.fired.toLocaleString('en-US');
+  $('st-fired').textContent = orders.filter((o) => o.checks.some((c) => c.result === 'fire')).length.toLocaleString('en-US');
   $('updated').textContent = `Board updated ${ago(Date.parse(state.updatedAt) / 1000)} ago.`;
 
   const latest = orders.filter((o) => o.stop && (o.status === 'Active' || o.status === 'Checking')).sort((a, b) => b.id - a.id)[0];
@@ -138,6 +139,10 @@ function renderStats() {
     $('hero-target').textContent = shortCt(latest.target);
     $('hero-stop').title = latest.stop;
     $('hero-target').title = latest.target;
+    if (latest.trail) {
+      $('hero-trail').textContent = shortCt(latest.trail);
+      $('hero-trail').title = latest.trail;
+    }
   }
 }
 
@@ -250,7 +255,7 @@ function renderOrders() {
           <td>${tokenOf(o.token)?.symbol ?? short(o.token)}</td>
           <td class="num">${fmtAmount(o.amount)}</td>
           <td class="num">${fmtPrice(o.placedPrice)}</td>
-          <td><span class="ct" title="${o.stop ?? ''}">${shortCt(o.stop)}</span> <span class="ct" title="${o.target ?? ''}">${shortCt(o.target)}</span></td>
+          <td>${['stop', 'target', 'trail'].map((k) => `<span class="ct" title="${k}: ${o[k] ?? ''}">${tinyCt(o[k])}</span>`).join(' ')}</td>
           <td class="num">${checks}</td>
           <td><span class="badge ${o.status}">${STATUS_TEXT[o.status] ?? o.status}</span>${o.fillTx ? ` ${txLink(o.fillTx, 'sale')}` : ''}</td>
         </tr>`;
@@ -410,15 +415,20 @@ async function levels() {
   const price = await read(D.contracts.MiniCurve, A.MiniCurve, 'twap', [t.address, D.twapWindow]);
   const stopOn = $('o-stop-on').checked;
   const tgtOn = $('o-tgt-on').checked;
+  const trailOn = $('o-trail-on').checked;
   const s = BigInt($('o-stop').value);
   const g = BigInt($('o-tgt').value);
+  const r = BigInt($('o-trail').value);
   return {
     t,
     price,
     stopOn,
     tgtOn,
+    trailOn,
+    trailPct: r,
     stop: stopOn ? (price * (100n - s)) / 100n : 0n,
     target: tgtOn ? (price * (100n + g)) / 100n : maxUint64,
+    trail: trailOn ? 10_000n - r * 100n : 0n,
   };
 }
 
@@ -426,20 +436,22 @@ async function preview() {
   $('o-amt-label').textContent = `${$('o-amt').value}% of your balance`;
   $('o-stop-label').textContent = `${$('o-stop').value}% below`;
   $('o-tgt-label').textContent = `${$('o-tgt').value}% above`;
+  $('o-trail-label').textContent = `${$('o-trail').value}% below the highest price`;
   if (!D) return;
   try {
     const L = await levels();
     const parts = [];
     parts.push(L.stopOn ? `sell if ${L.t.symbol} falls to ${fmtPrice(L.stop)}` : 'no stop');
     parts.push(L.tgtOn ? `sell if it rises to ${fmtPrice(L.target)}` : 'no target');
+    if (L.trailOn) parts.push(`trail ${L.trailPct}% under each new high (now ${fmtPrice((L.price * L.trail) / 10_000n)})`);
     $('o-preview').textContent = `Now ${fmtPrice(L.price)}: ${parts.join(', ')}. These numbers are encrypted in this browser and never leave it in the clear.`;
-    $('place').disabled = !account || (!L.stopOn && !L.tgtOn);
+    $('place').disabled = !account || (!L.stopOn && !L.tgtOn && !L.trailOn);
   } catch {
     /* price not available yet */
   }
 }
 
-for (const id of ['o-amt', 'o-stop', 'o-tgt', 'o-stop-on', 'o-tgt-on']) $(id).addEventListener('input', preview);
+for (const id of ['o-amt', 'o-stop', 'o-tgt', 'o-trail', 'o-stop-on', 'o-tgt-on', 'o-trail-on']) $(id).addEventListener('input', preview);
 $('o-token').addEventListener('change', refreshWallet);
 
 async function encryptLevels(L) {
@@ -449,11 +461,12 @@ async function encryptLevels(L) {
     values: [
       { value: L.stop, type: 'euint64' },
       { value: L.target, type: 'euint64' },
+      { value: L.trail, type: 'euint64' },
     ],
     contractAddress: D.contracts.Ripcord,
     userAddress: account,
   });
-  return { stop: encryptedValues[0], target: encryptedValues[1], proof: inputProof };
+  return { stop: encryptedValues[0], target: encryptedValues[1], trail: encryptedValues[2], proof: inputProof };
 }
 
 $('place').addEventListener('click', async () => {
@@ -467,7 +480,7 @@ $('place').addEventListener('click', async () => {
       await send({ address: L.t.address, abi: A.MemeToken, functionName: 'approve', args: [D.contracts.Ripcord, amount] }, `Approve ${L.t.symbol}`);
     const enc = await encryptLevels(L);
     await send(
-      { address: D.contracts.Ripcord, abi: A.Ripcord, functionName: 'place', args: [L.t.address, amount, enc.stop, enc.target, enc.proof, 1500] },
+      { address: D.contracts.Ripcord, abi: A.Ripcord, functionName: 'place', args: [L.t.address, amount, enc.stop, enc.target, enc.trail, enc.proof, 1500] },
       'Place hidden order',
     );
     await refreshWallet();
@@ -515,14 +528,15 @@ $('mine').addEventListener('click', async (e) => {
       const o = await read(D.contracts.Ripcord, A.Ripcord, 'order', [id]);
       toast('Sign the decryption permit in your wallet. It lets only you read these two values.', 0);
       const sdk = await zama();
-      const res = await sdk.decryption.decryptValues([
-        { encryptedValue: o.stop, contractAddress: D.contracts.Ripcord },
-        { encryptedValue: o.target, contractAddress: D.contracts.Ripcord },
-      ]);
+      const res = await sdk.decryption.decryptValues(
+        [o.stop, o.target, o.trail].map((encryptedValue) => ({ encryptedValue, contractAddress: D.contracts.Ripcord })),
+      );
       const stop = BigInt(res[o.stop]);
       const target = BigInt(res[o.target]);
+      const trail = BigInt(res[o.trail]);
       li.querySelector('[data-lv]').textContent =
-        `Stop ${stop === 0n ? 'off' : fmtPrice(stop)} · target ${target === maxUint64 ? 'off' : fmtPrice(target)} (only you can see this)`;
+        `Stop ${stop === 0n ? 'off' : fmtPrice(stop)} · target ${target === maxUint64 ? 'off' : fmtPrice(target)}` +
+        ` · trailing ${trail === 0n ? 'off' : `${Number(10_000n - trail) / 100}%`} (only you can see this)`;
       toast('Decrypted for your eyes only.');
     } else if (b.dataset.act === 'cancel') {
       await send({ address: D.contracts.Ripcord, abi: A.Ripcord, functionName: 'cancel', args: [id] }, `Cancel #${id}`);
@@ -530,7 +544,7 @@ $('mine').addEventListener('click', async (e) => {
     } else if (b.dataset.act === 'move') {
       const L = await levels();
       const enc = await encryptLevels(L);
-      await send({ address: D.contracts.Ripcord, abi: A.Ripcord, functionName: 'move', args: [id, enc.stop, enc.target, enc.proof] }, `Move #${id}`);
+      await send({ address: D.contracts.Ripcord, abi: A.Ripcord, functionName: 'move', args: [id, enc.stop, enc.target, enc.trail, enc.proof] }, `Move #${id}`);
       await refreshWallet();
     }
   } catch (err) {

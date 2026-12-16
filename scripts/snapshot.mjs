@@ -35,6 +35,7 @@ async function handles(o) {
   const full = await publicClient.readContract({ address: d.contracts.Ripcord, abi: R, functionName: 'order', args: [BigInt(o.id)] });
   o.stop = full.stop;
   o.target = full.target;
+  o.trail = full.trail;
 }
 
 const evR = Object.fromEntries(R.filter((x) => x.type === 'event').map((e) => [e.name, e]));
@@ -83,6 +84,7 @@ while (from <= head) {
         break;
       case 'Checked':
         o.checks.push({ t, kind: 'check', price: Number(a.price), tx });
+        await handles(o); // a trailing stop gets a new ciphertext on every new high
         o.status = 'Checking';
         s.stats.checks++;
         feedAdd({ t, kind: 'checked', id: o.id, token: o.token, price: Number(a.price), tx });

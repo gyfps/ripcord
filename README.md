@@ -29,13 +29,17 @@ no stops at all.
 
 ## What Ripcord does
 
-You escrow tokens with two prices, a **stop** and a **target**, both encrypted in your browser with Zama’s network key.
+You escrow tokens with a **stop**, a **target** and a **trailing distance**, all encrypted in your browser with Zama’s
+network key.
 The contract compares them with the market under fully homomorphic encryption. Nobody can read them. Not the other
 traders, not the keeper that runs the checks, and not Ripcord. They stay hidden after the order fires, too.
 
-- **Hidden levels.** Both prices are `euint64` ciphertexts. Only you can decrypt them, with a signed permit.
-- **Hidden intent.** Turning one side off means encrypting `0` (no stop) or the `uint64` maximum (no target). Every
-  order carries two ciphertexts, so nobody can tell a stop-loss from a take-profit from a bracket.
+- **Hidden levels.** All three are `euint64` ciphertexts. Only you can decrypt them, with a signed permit.
+- **Hidden trailing stops.** On every new high the contract raises the stop to `high × factor` under FHE
+  (`FHE.max(stop, FHE.mulDiv(trail, price, 10000))`). The stop moves, and nobody can see where to.
+- **Hidden intent.** Turning a part off means encrypting `0` (no stop, no trail) or the `uint64` maximum (no target).
+  Every order carries three ciphertexts and every check runs the same FHE operations, so nobody can tell a stop-loss
+  from a take-profit, a trailing stop or a mix. A test checks that the operations are identical.
 - **One bit per check.** When the 2-minute average price makes a new low or high, anyone can `poke` the order. The
   contract computes `fire = (stop ≥ price) OR (target ≤ price)` under FHE and publishes only that bit, through
   Zama’s threshold KMS.
@@ -57,27 +61,29 @@ traders, not the keeper that runs the checks, and not Ripcord. They stay hidden 
    - get test dollars,
    - buy a token,
    - place a hidden stop,
-   - press **Show my levels** to decrypt your own order (only you can).
+   - press **Show my levels** to decrypt your own order (only you can), including where your trailing stop has climbed to.
    - press **Run the keeper** to be the keeper yourself.
-5. `npm ci && npx hardhat test test/Ripcord.ts` runs the ten contract tests in under a minute, including a forged KMS
-   answer being rejected.
+5. `npm ci && npx hardhat test test/Ripcord.ts` runs the 19 contract tests in under a minute. They include a forged
+   KMS answer being rejected, a trailing stop climbing and firing, and a check that every order type runs identical
+   FHE operations.
 
 | Zama judging criterion | Where it is met |
 |---|---|
 | Use case | Stop hunting is a real, daily loss on memecoin curves. Hidden levels remove the target |
-| Confidentiality design | Two `euint64` levels per order, one revealed bit per check, checks only on new extremes. [What leaks](#what-stays-private) is listed honestly |
+| Confidentiality design | Three `euint64` values per order, a trailing stop computed under FHE, one revealed bit per check, checks only on new extremes. [What leaks](#what-stays-private) is listed honestly |
 | Functionality | Deployed on BSC testnet with a live market, keeper and board, plus a browser app for the full flow including user decryption |
 | User experience | Percentages instead of prices, one click to encrypt and place, and **Show my levels** to read your own order |
-| Mainnet readiness | 10 unit tests, a venue interface, and a [Four.meme adapter](contracts/venue/FourMemeVenue.sol) fork-tested against the live TokenManager2 on BNB Chain mainnet |
+| Mainnet readiness | 19 unit tests, partial fills for thin curves, a venue interface, and a [Four.meme adapter](contracts/venue/FourMemeVenue.sol) fork-tested against the live TokenManager2 on BNB Chain mainnet |
 
 ## How it works
 
 ```
  your browser                      Ripcord (BSC)                          Zama KMS / relayer
  ─────────────                     ─────────────                          ──────────────────
- encrypt(stop, target) ──place──▶  escrow tokens, store 2 × euint64
-                                   allow(owner) on both
+ encrypt(stop, target,  ──place──▶  escrow tokens, store 3 × euint64
+         trail)                    allow(owner) on all three
  anyone ─────────────────poke──▶   twap made a new low/high?
+                                   new high: stop = max(stop, mulDiv(trail, p, 10000))
                                    fire = ge(stop, p) OR le(target, p)
                                    makePubliclyDecryptable(fire)  ──────▶ threshold decrypt of 1 bit
  anyone ◀──────────────────────────────────────────────────────────────── bit + KMS signatures
@@ -90,12 +96,12 @@ so the same code runs on BSC testnet (chain 97) and BSC mainnet (chain 56).
 
 | Function | Who | What |
 |---|---|---|
-| `place(token, amount, stop, target, proof, slippage)` | holder | escrows tokens, imports both encrypted levels from one input proof |
-| `move(id, stop, target, proof)` | holder | replaces both levels; observers see that something changed, not what |
+| `place(token, amount, stop, target, trail, proof, slippage)` | holder | escrows tokens, imports all three encrypted values from one input proof |
+| `move(id, stop, target, trail, proof)` | holder | replaces all three; observers see that something changed, not what |
 | `cancel(id)` | holder | returns the escrow, in any open state |
-| `poke(id)` | anyone | on a new twap extreme, compares under FHE and marks one bit for decryption |
+| `poke(id)` | anyone | on a new twap extreme, trails the stop and compares under FHE, then marks one bit for decryption |
 | `settle(id, fire, proof)` | anyone | verifies the KMS signatures; holds or sells |
-| `pull(id)` | anyone | retries a fired sale that missed its slippage floor |
+| `pull(id)` | anyone | sells what is left of a fired order that did not clear its floor |
 
 The venue is behind [`IVenue`](contracts/interfaces/IVenue.sol): a time-weighted price, a spot price and
 `sellAtPrice(token, amount, minPriceX12, to)`. Prices are USD with 12 decimals per whole token, so memecoin prices down
@@ -105,8 +111,9 @@ to $0.000000000001 fit in a `uint64`.
 
 | Information | Who can see it |
 |---|---|
-| Stop price and target price | Only the holder, after signing a decryption permit |
-| Whether the order is a stop, a target or both | Only the holder |
+| Stop price, target price, trailing distance | Only the holder, after signing a decryption permit |
+| Where a trailing stop has climbed to | Only the holder |
+| Whether the order is a stop, a target, a trailing stop or a mix | Only the holder |
 | The result of each check | Everyone: one bit, at a price that was already a new low or high |
 | Holder address, token, size | Everyone (the escrow is a plain ERC-20 transfer) |
 | The sale, once it fires | Everyone. The level that triggered it is still not published |
@@ -128,8 +135,9 @@ a block barely moves a 2-minute average. One of the tests does exactly this, and
 **Forged answers.** `settle` accepts the bit only with valid KMS signatures over the stored handle. Claiming “fire”
 with the proof for “hold” reverts (tested).
 
-**Bad fills.** A fire sells with a floor of the checked price minus the holder’s slippage. If the market moved past it
-between check and settle, the order goes to `Triggered` instead of dumping, and anyone can `pull` it later.
+**Bad fills.** A fire sells with a floor of the checked price minus the holder’s slippage. If the whole escrow does not
+clear the floor, it tries half, then a quarter. Whatever is left goes to `Triggered` instead of being dumped, and anyone
+can `pull` it later against the current average. Both cases are tested.
 
 **Keepers.** Keepers are permissionless and paid 0.1% of a fill. A keeper can delay a check but cannot fake one, and
 anyone else, the holder included, can run it. The site has a **Run the keeper** button.

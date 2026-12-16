@@ -54,25 +54,30 @@ void describe('Ripcord', async function () {
     return curve.read.twap([meme, WINDOW]);
   }
 
-  /** Encrypts stop and target together for Ripcord and `user`. */
-  async function triggers(user: typeof alice, stop: bigint, target: bigint) {
+  /** Encrypts stop, target and trailing factor together for Ripcord and `user`. */
+  async function triggers(user: typeof alice, stop: bigint, target: bigint, trail = 0n) {
     const enc = await fhevm.client.encryptValues({
       values: [
         { type: 'euint64', value: stop },
         { type: 'euint64', value: target },
+        { type: 'euint64', value: trail },
       ],
       contractAddress: ripcord.address,
       userAddress: user.account.address,
     });
-    return { stop: enc.encryptedValues[0], target: enc.encryptedValues[1], proof: enc.inputProof };
+    return { stop: enc.encryptedValues[0], target: enc.encryptedValues[1], trail: enc.encryptedValues[2], proof: enc.inputProof };
   }
 
-  async function place(user: typeof alice, amount: bigint, stop: bigint, target: bigint, slippageBps = 1500) {
+  async function place(user: typeof alice, amount: bigint, stop: bigint, target: bigint, slippageBps = 1500, trail = 0n) {
     const memeToken = await viem.getContractAt('MemeToken', meme);
     await memeToken.write.approve([ripcord.address, amount], { account: user.account });
-    const t = await triggers(user, stop, target);
-    await ripcord.write.place([meme, amount, t.stop, t.target, t.proof, slippageBps], { account: user.account });
+    const t = await triggers(user, stop, target, trail);
+    await ripcord.write.place([meme, amount, t.stop, t.target, t.trail, t.proof, slippageBps], { account: user.account });
     return (await ripcord.read.orderCount()) - 1n;
+  }
+
+  async function mine(handle: `0x${string}`, user = alice) {
+    return fhevm.helpers.decryptUint64({ euint64: handle, contractAddress: ripcord.address, userAddress: user.account.address });
   }
 
   async function settleWithKms(id: bigint, from = keeper) {
@@ -215,7 +220,7 @@ void describe('Ripcord', async function () {
     const amount = TOKENS(5_000);
     const id = await place(alice, amount, (price * 80n) / 100n, maxUint64);
     const t = await triggers(alice, (price * 60n) / 100n, (price * 200n) / 100n);
-    await ripcord.write.move([id, t.stop, t.target, t.proof], { account: alice.account });
+    await ripcord.write.move([id, t.stop, t.target, t.trail, t.proof], { account: alice.account });
     const o = await ripcord.read.order([id]);
     assert.equal(
       await fhevm.helpers.decryptUint64({ euint64: o.target, contractAddress: ripcord.address, userAddress: alice.account.address }),
@@ -269,5 +274,158 @@ void describe('Ripcord', async function () {
     const receipt = await publicClient.getTransactionReceipt({ hash });
     console.log(`      poke gas: ${receipt.gasUsed}`);
     assert.ok(receipt.gasUsed < 600_000n);
+  });
+
+  void it('raises a hidden trailing stop on new highs and fires it on the way down', async function () {
+    const price = await twap();
+    const id = await place(alice, TOKENS(1_000_000), 0n, maxUint64, 1500, 8500n); // trail 15%, no fixed stop
+    assert.equal(await mine((await ripcord.read.order([id])).stop), 0n);
+
+    await buy(whale, USD(6_000));
+    await wait(WINDOW + 1);
+    const high = await twap();
+    assert.ok(high > price);
+    await ripcord.write.poke([id]);
+    assert.equal(await settleWithKms(id), false, 'a new high never fires a stop');
+    const raised = await mine((await ripcord.read.order([id])).stop);
+    assert.equal(raised, (high * 8500n) / 10_000n, 'stop follows the high at 85%');
+
+    // a lower high must not pull the stop down
+    const memeToken = await viem.getContractAt('MemeToken', meme);
+    await sell(whale, (await memeToken.read.balanceOf([whale.account.address])) / 60n);
+    await wait(WINDOW + GAP);
+    // now fall through the trailed stop
+    await sell(whale, (await memeToken.read.balanceOf([whale.account.address])) / 2n);
+    await wait(WINDOW + 1);
+    assert.ok((await twap()) < raised);
+    await ripcord.write.poke([id]);
+    assert.equal(await settleWithKms(id), true);
+    assert.equal((await ripcord.read.order([id])).status, 4);
+  });
+
+  void it('clamps a trailing factor that would sit above the price', async function () {
+    const id = await place(alice, TOKENS(1_000), 0n, maxUint64, 1500, 25_000n);
+    assert.equal(await mine((await ripcord.read.order([id])).trail), 9_999n);
+  });
+
+  void it('runs the same encrypted operations whatever the order type', async function () {
+    // a plain stop, a plain target and a trailing stop: a check on a new high emits the same FHE operations for each,
+    // so neither the logs nor the operation count reveal the order type. (Gas in the FHE mock varies with the
+    // cleartext values it stores locally; on a real network the host chain only sees handles.)
+    const price = await twap();
+    const ids = [
+      await place(alice, TOKENS(1_000), (price * 50n) / 100n, maxUint64),
+      await place(alice, TOKENS(1_000), 0n, (price * 500n) / 100n),
+      await place(alice, TOKENS(1_000), 0n, maxUint64, 1500, 9000n),
+    ];
+    await buy(whale, USD(2_000));
+    await wait(WINDOW + 1);
+    const shapes: string[] = [];
+    for (const id of ids) {
+      const hash = await ripcord.write.poke([id]);
+      const r = await publicClient.getTransactionReceipt({ hash });
+      shapes.push(r.logs.map((l) => `${l.address.toLowerCase()}:${l.topics[0]}`).join(','));
+    }
+    console.log(`      events per check: ${shapes[0].split(',').length}`);
+    assert.equal(shapes[1], shapes[0]);
+    assert.equal(shapes[2], shapes[0]);
+  });
+
+  void it('pays the keeper exactly 0.1% of the proceeds', async function () {
+    const price = await twap();
+    const id = await place(alice, TOKENS(1_000_000), (price * 90n) / 100n, maxUint64);
+    const memeToken = await viem.getContractAt('MemeToken', meme);
+    await sell(whale, (await memeToken.read.balanceOf([whale.account.address])) / 3n);
+    await wait(WINDOW + 1);
+    await ripcord.write.poke([id]);
+    const a0 = await usd.read.balanceOf([alice.account.address]);
+    const k0 = await usd.read.balanceOf([keeper.account.address]);
+    await settleWithKms(id, keeper);
+    const toAlice = (await usd.read.balanceOf([alice.account.address])) - a0;
+    const toKeeper = (await usd.read.balanceOf([keeper.account.address])) - k0;
+    assert.equal(toKeeper, ((toAlice + toKeeper) * 10n) / 10_000n);
+  });
+
+  void it('refuses bad inputs and strangers', async function () {
+    const memeToken = await viem.getContractAt('MemeToken', meme);
+    await memeToken.write.approve([ripcord.address, TOKENS(10)], { account: alice.account });
+    const t = await triggers(alice, 1n, maxUint64);
+    await assert.rejects(ripcord.write.place([meme, 0n, t.stop, t.target, t.trail, t.proof, 100], { account: alice.account }), /BadAmount/);
+    await assert.rejects(ripcord.write.place([meme, TOKENS(1), t.stop, t.target, t.trail, t.proof, 3001], { account: alice.account }), /BadSlippage/);
+    // an input encrypted for alice cannot be used by mallory
+    await assert.rejects(ripcord.write.place([meme, TOKENS(1), t.stop, t.target, t.trail, t.proof, 100], { account: mallory.account }));
+    await assert.rejects(ripcord.read.order([999n]), /UnknownOrder/);
+    await assert.rejects(ripcord.write.poke([999n]), /UnknownOrder/);
+    const [ok] = await ripcord.read.pokeable([999n]);
+    assert.equal(ok, false);
+    const id = await place(alice, TOKENS(10), 1n, maxUint64);
+    const m = await triggers(mallory, 2n, maxUint64);
+    await assert.rejects(ripcord.write.move([id, m.stop, m.target, m.trail, m.proof], { account: mallory.account }), /NotOwner/);
+    await assert.rejects(ripcord.write.pull([id]), /BadStatus/);
+    await assert.rejects(ripcord.write.settle([id, false, '0x']), /BadStatus/);
+  });
+
+  void it('cannot settle an order cancelled mid-check', async function () {
+    const price = await twap();
+    const id = await place(alice, TOKENS(1_000_000), (price * 50n) / 100n, maxUint64);
+    const memeToken = await viem.getContractAt('MemeToken', meme);
+    await sell(whale, (await memeToken.read.balanceOf([whale.account.address])) / 40n);
+    await wait(WINDOW + 1);
+    await ripcord.write.poke([id]);
+    const o = await ripcord.read.order([id]);
+    const { clearValue, checkSignaturesArgs } = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: o.pending });
+    await ripcord.write.cancel([id], { account: alice.account });
+    await assert.rejects(ripcord.write.settle([id, clearValue, checkSignaturesArgs.decryptionProof]), /BadStatus/);
+  });
+
+  void it('does not take profit on a pump that lasts one block', async function () {
+    const price = await twap();
+    const id = await place(alice, TOKENS(1_000_000), 0n, (price * 115n) / 100n);
+    await buy(whale, USD(20_000));
+    const memeToken = await viem.getContractAt('MemeToken', meme);
+    await sell(whale, (await memeToken.read.balanceOf([whale.account.address])) / 3n);
+    await wait(5);
+    assert.ok((await twap()) < (price * 115n) / 100n);
+    const [ok] = await ripcord.read.pokeable([id]);
+    if (ok) {
+      await ripcord.write.poke([id]);
+      assert.equal(await settleWithKms(id), false);
+    }
+  });
+
+  void it('sells a position too big for the floor in parts', async function () {
+    const price = await twap();
+    const memeToken = await viem.getContractAt('MemeToken', meme);
+    const whaleBag = (await memeToken.read.balanceOf([whale.account.address])) / 6n; // a sixth of a whale
+    // the whale's whole bag would crash the curve far past a 15% floor
+    await memeToken.write.approve([ripcord.address, whaleBag], { account: whale.account });
+    const t = await triggers(whale, (price * 98n) / 100n, maxUint64);
+    await ripcord.write.place([meme, whaleBag, t.stop, t.target, t.trail, t.proof, 1500], { account: whale.account });
+    const id = (await ripcord.read.orderCount()) - 1n;
+    await sell(alice, (await memeToken.read.balanceOf([alice.account.address])) / 2n);
+    await wait(WINDOW + 1);
+    await ripcord.write.poke([id]);
+    assert.equal(await settleWithKms(id), true);
+    const o = await ripcord.read.order([id]);
+    assert.ok(o.amount < whaleBag, 'part of it sold');
+    assert.ok(o.status === 3 || o.status === 4);
+  });
+
+  void it('lists orders by owner and replays nothing after a fill', async function () {
+    const price = await twap();
+    const a = await place(alice, TOKENS(1_000), (price * 50n) / 100n, maxUint64);
+    const b = await place(alice, TOKENS(1_000), (price * 99n) / 100n, maxUint64);
+    const listed = await ripcord.read.ordersOf([alice.account.address]);
+    assert.deepEqual([...listed].slice(-2), [a, b]);
+    const memeToken = await viem.getContractAt('MemeToken', meme);
+    await sell(whale, (await memeToken.read.balanceOf([whale.account.address])) / 10n);
+    await wait(WINDOW + 1);
+    await ripcord.write.poke([b]);
+    const o = await ripcord.read.order([b]);
+    const { clearValue, checkSignaturesArgs } = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: o.pending });
+    assert.equal(clearValue, true);
+    await ripcord.write.settle([b, true, checkSignaturesArgs.decryptionProof]);
+    await assert.rejects(ripcord.write.settle([b, true, checkSignaturesArgs.decryptionProof]), /BadStatus/);
+    await assert.rejects(ripcord.write.cancel([b], { account: alice.account }), /BadStatus/);
   });
 });

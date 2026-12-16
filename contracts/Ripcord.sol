@@ -12,10 +12,11 @@ import {IVenue} from "./interfaces/IVenue.sol";
 /// @title Ripcord
 /// @notice Stop-loss and take-profit orders whose trigger prices stay encrypted until they fire.
 ///
-///         A holder escrows tokens with two encrypted prices: a stop (sell if the price falls to it) and a target
-///         (sell if the price rises to it). Either can be switched off by encrypting 0 for the stop or the uint64
-///         maximum for the target, and since both always exist as ciphertexts nobody can tell a stop-loss from a
-///         take-profit from a bracket.
+///         A holder escrows tokens with three encrypted values: a stop (sell if the price falls to it), a target
+///         (sell if the price rises to it) and a trailing factor (on every new high the stop rises to that high times
+///         the factor, computed under FHE). Each can be switched off by encrypting 0 for the stop or the trail, or the
+///         uint64 maximum for the target. All three always exist as ciphertexts and every check runs the same
+///         operations, so nobody can tell a stop-loss from a take-profit, a trailing stop or a bracket.
 ///
 ///         Checking is public and permissionless. When the venue's time-weighted price makes a new low or a new
 ///         high since the last check, anyone can `poke` the order. The contract compares the encrypted triggers
@@ -32,7 +33,7 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
         None,
         Active, // armed, waiting for a new extreme
         Checking, // an encrypted comparison is waiting for its decryption
-        Triggered, // fired, but the sale did not clear its slippage floor; anyone can retry with `pull`
+        Triggered, // fired, but some of the escrow has not cleared its slippage floor yet; anyone can `pull`
         Filled,
         Cancelled
     }
@@ -50,6 +51,7 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
         uint64 checkPrice; // twap the pending comparison used
         euint64 stop;
         euint64 target;
+        euint64 trail; // 10_000 minus the trailing distance in basis points; 0 = no trailing
         ebool pending;
     }
 
@@ -92,12 +94,13 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
 
     // ------------------------------------------------------------------ holder
 
-    /// @notice Escrows `amount` of `token` under two encrypted triggers, both encrypted in one input for this contract.
+    /// @notice Escrows `amount` of `token` under three encrypted values, all encrypted in one input for this contract.
     function place(
         address token,
         uint128 amount,
         externalEuint64 stopIn,
         externalEuint64 targetIn,
+        externalEuint64 trailIn,
         bytes calldata proof,
         uint16 slippageBps
     ) external nonReentrant returns (uint256 id) {
@@ -105,12 +108,7 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
         if (slippageBps > MAX_SLIPPAGE_BPS) revert BadSlippage();
         uint64 p = venue.twap(token, twapWindow);
 
-        euint64 stop = FHE.fromExternal(stopIn, proof);
-        euint64 target = FHE.fromExternal(targetIn, proof);
-        FHE.allowThis(stop);
-        FHE.allowThis(target);
-        FHE.allow(stop, msg.sender);
-        FHE.allow(target, msg.sender);
+        (euint64 stop, euint64 target, euint64 trail) = _import(stopIn, targetIn, trailIn, proof);
 
         IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
 
@@ -129,6 +127,7 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
                 checkPrice: 0,
                 stop: stop,
                 target: target,
+                trail: trail,
                 pending: ebool.wrap(bytes32(0))
             })
         );
@@ -136,18 +135,17 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
         emit Placed(id, msg.sender, token, amount, p);
     }
 
-    /// @notice Replaces both triggers. Observers see that something changed, not what.
-    function move(uint256 id, externalEuint64 stopIn, externalEuint64 targetIn, bytes calldata proof) external {
+    /// @notice Replaces all three values. Observers see that something changed, not what.
+    function move(
+        uint256 id,
+        externalEuint64 stopIn,
+        externalEuint64 targetIn,
+        externalEuint64 trailIn,
+        bytes calldata proof
+    ) external {
         Order storage o = _own(id);
         if (o.status != Status.Active) revert BadStatus(o.status);
-        euint64 stop = FHE.fromExternal(stopIn, proof);
-        euint64 target = FHE.fromExternal(targetIn, proof);
-        FHE.allowThis(stop);
-        FHE.allowThis(target);
-        FHE.allow(stop, msg.sender);
-        FHE.allow(target, msg.sender);
-        o.stop = stop;
-        o.target = target;
+        (o.stop, o.target, o.trail) = _import(stopIn, targetIn, trailIn, proof);
         uint64 p = venue.twap(o.token, twapWindow);
         o.low = p;
         o.high = p;
@@ -184,7 +182,13 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
         uint64 p = venue.twap(o.token, twapWindow);
         if (p >= o.low && p <= o.high) revert NothingNew(p, o.low, o.high);
         if (p < o.low) o.low = p;
-        if (p > o.high) o.high = p;
+        if (p > o.high) {
+            o.high = p;
+            // trailing: the stop climbs to the new high times the encrypted factor, never down
+            o.stop = FHE.max(o.stop, FHE.mulDiv(o.trail, p, 10_000));
+            FHE.allowThis(o.stop);
+            FHE.allow(o.stop, o.owner);
+        }
 
         ebool hit = FHE.or(FHE.ge(o.stop, p), FHE.le(o.target, p));
         FHE.allowThis(hit);
@@ -214,7 +218,7 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
         _sell(id, o, o.checkPrice);
     }
 
-    /// @notice Retries a fired order whose sale missed its floor, against the current twap.
+    /// @notice Sells what is left of a fired order, against the current twap.
     function pull(uint256 id) external nonReentrant {
         Order storage o = _get(id);
         if (o.status != Status.Triggered) revert BadStatus(o.status);
@@ -238,22 +242,50 @@ contract Ripcord is ZamaMultiChainConfig, ReentrancyGuard {
 
     // ------------------------------------------------------------------ internal
 
+    /// @dev Sells the escrow with a floor of `refPrice` minus the holder's slippage. On a thin curve the whole
+    ///      escrow may not clear the floor, so it tries the full amount, then a half, then a quarter. Whatever does
+    ///      not sell stays `Triggered`, and anyone can `pull` the rest later.
     function _sell(uint256 id, Order storage o, uint64 refPrice) private {
-        // the sale must average at least the checked price minus the holder's slippage
         uint64 floor = uint64((uint256(refPrice) * (10_000 - o.slippageBps)) / 10_000);
-        IERC20(o.token).forceApprove(address(venue), o.amount);
-        try venue.sellAtPrice(o.token, o.amount, floor, address(this)) returns (uint256 out) {
-            o.status = Status.Filled;
-            fills++;
-            uint256 fee = (out * KEEPER_BPS) / 10_000;
-            if (fee > 0) quote.safeTransfer(msg.sender, fee);
-            quote.safeTransfer(o.owner, out - fee);
-            emit Fired(id, refPrice, o.amount, out, msg.sender);
-        } catch {
-            IERC20(o.token).forceApprove(address(venue), 0);
-            o.status = Status.Triggered;
-            emit Stalled(id, refPrice);
+        uint128 chunk = o.amount;
+        for (uint256 i = 0; i < 3 && chunk > 0; i++) {
+            IERC20(o.token).forceApprove(address(venue), chunk);
+            try venue.sellAtPrice(o.token, chunk, floor, address(this)) returns (uint256 out) {
+                o.amount -= chunk;
+                uint256 fee = (out * KEEPER_BPS) / 10_000;
+                if (fee > 0) quote.safeTransfer(msg.sender, fee);
+                quote.safeTransfer(o.owner, out - fee);
+                if (o.amount == 0) {
+                    o.status = Status.Filled;
+                    fills++;
+                } else {
+                    o.status = Status.Triggered;
+                }
+                emit Fired(id, refPrice, chunk, out, msg.sender);
+                return;
+            } catch {
+                IERC20(o.token).forceApprove(address(venue), 0);
+                chunk /= 2;
+            }
         }
+        o.status = Status.Triggered;
+        emit Stalled(id, refPrice);
+    }
+
+    function _import(externalEuint64 stopIn, externalEuint64 targetIn, externalEuint64 trailIn, bytes calldata proof)
+        private
+        returns (euint64 stop, euint64 target, euint64 trail)
+    {
+        stop = FHE.fromExternal(stopIn, proof);
+        target = FHE.fromExternal(targetIn, proof);
+        // a factor above 10_000 would put the stop over the price; clamp it under FHE
+        trail = FHE.min(FHE.fromExternal(trailIn, proof), uint64(9_999));
+        FHE.allowThis(stop);
+        FHE.allowThis(target);
+        FHE.allowThis(trail);
+        FHE.allow(stop, msg.sender);
+        FHE.allow(target, msg.sender);
+        FHE.allow(trail, msg.sender);
     }
 
     function _get(uint256 id) private view returns (Order storage) {

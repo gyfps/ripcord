@@ -1,0 +1,22 @@
+name: ci
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**']
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx hardhat build
+      - name: Unit tests (FHE mock)
+        run: npx hardhat test test/Ripcord.ts
+      - name: Four.meme adapter on a BNB Chain mainnet fork
+        env:
+          BSC_MAINNET_RPC_URL: ${{ secrets.BSC_MAINNET_RPC_URL || 'https://bsc-rpc.publicnode.com' }}
+        run: npx hardhat test test/fork/FourMemeVenue.ts

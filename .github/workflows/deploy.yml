@@ -1,0 +1,27 @@
+name: deploy
+# Deploys the contracts to BNB Smart Chain testnet and rebuilds the site. Run by hand.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: chain, cancel-in-progress: false }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx hardhat build
+      - run: node scripts/deploy.mjs
+        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
+      - run: node scripts/export-web.mjs && npx vite build
+      - run: node scripts/snapshot.mjs
+      - name: Commit
+        run: |
+          git config user.name "ripcord-bot"
+          git config user.email "ripcord-bot@users.noreply.github.com"
+          git add deployments docs web/src/generated.js
+          git commit -m "Deploy to BSC testnet [skip ci]" || exit 0
+          git push

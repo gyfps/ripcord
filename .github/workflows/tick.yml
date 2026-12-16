@@ -1,0 +1,34 @@
+name: tick
+# Every 10 minutes: the demo market trades, the keeper checks and settles orders, the board data refreshes.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: chain, cancel-in-progress: false }
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx hardhat build
+      - name: Demo market
+        run: node scripts/market.mjs || true
+        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
+      - name: Keeper
+        run: node scripts/keeper.mjs || true
+        env: { DEPLOYER_KEY: '${{ secrets.DEPLOYER_KEY }}' }
+      - name: Board data
+        run: node scripts/snapshot.mjs
+      - name: Commit
+        run: |
+          git config user.name "ripcord-bot"
+          git config user.email "ripcord-bot@users.noreply.github.com"
+          git add docs/data/state.json
+          git commit -m "Board data [skip ci]" || exit 0
+          git pull --rebase -q && git push

@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ripcord · Stop-losses bots can't see</title>
+    <meta name="description" content="Encrypted stop-loss and take-profit orders for BNB Chain memecoins. Built on Zama FHE." />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <meta property="og:title" content="Ripcord · Stop-losses bots can't see" />
+    <meta property="og:description" content="Your exit price stays encrypted on BNB Chain until it fires. Built on Zama FHE." />
+    <meta property="og:image" content="og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="module" crossorigin src="./assets/index-Cra7x476.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BNwDP5g_.css">
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href="#top" aria-label="Ripcord home">
+        <img src="icon.svg" alt="" width="28" height="28" />
+        <span>ripcord</span>
+      </a>
+      <nav>
+        <a href="#board">Live board</a>
+        <a href="#try">Try it</a>
+        <a href="#how">How it works</a>
+        <a href="https://github.com/gyfps/ripcord" rel="noopener">Code</a>
+      </nav>
+      <span class="net" id="net">BSC testnet</span>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="hero-copy">
+          <h1>Stop-losses bots can’t see.</h1>
+          <p class="lede">
+            Ripcord keeps your stop-loss and take-profit prices encrypted on BNB Chain. The contract checks them with Zama’s
+            fully homomorphic encryption, so nobody can see where your exit sits. Not before it fires, and not after.
+          </p>
+          <div class="cta">
+            <a class="btn primary" href="#try">Place a hidden stop</a>
+            <a class="btn" href="#board">Watch it work live</a>
+          </div>
+        </div>
+
+        <div class="compare" aria-label="What the chain shows">
+          <article class="slip plain">
+            <h2>An ordinary stop-loss</h2>
+            <dl>
+              <div><dt>Token</dt><dd>MCAT</dd></div>
+              <div><dt>Size</dt><dd>4,200,000</dd></div>
+              <div class="leak"><dt>Sell if price falls to</dt><dd>$0.0<sub>4</sub>231</dd></div>
+            </dl>
+            <p class="note">Public on-chain. A bot pushes the price to that line, buys your forced sale, and lets it bounce.</p>
+          </article>
+          <article class="slip hidden">
+            <h2>A Ripcord order <span id="hero-id"></span></h2>
+            <dl>
+              <div><dt>Token</dt><dd id="hero-token">MCAT</dd></div>
+              <div><dt>Size</dt><dd id="hero-size">4,200,000</dd></div>
+              <div><dt>Stop</dt><dd class="cipher" id="hero-stop">0x8a3c41f0b2…</dd></div>
+              <div><dt>Target</dt><dd class="cipher" id="hero-target">0x77ab9d03e1…</dd></div>
+            </dl>
+            <p class="note">Both prices are ciphertexts. Whether it is a stop, a target or both is hidden too.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="stats" aria-label="Live numbers">
+        <div><b id="st-armed">–</b><span>hidden orders armed</span></div>
+        <div><b id="st-checks">–</b><span>encrypted checks run</span></div>
+        <div><b id="st-fired">–</b><span>orders fired</span></div>
+        <div><b>0</b><span>trigger prices ever published</span></div>
+      </section>
+
+      <section id="board" class="board">
+        <div class="section-head">
+          <h2>Live board</h2>
+          <p>
+            Three demo memecoins trade on a test bonding curve. Bots place hidden orders, and a keeper checks them every
+            few minutes. <span class="muted" id="updated"></span>
+          </p>
+        </div>
+        <div class="tabs" id="tabs" role="tablist"></div>
+        <div class="board-grid">
+          <figure class="chart-card">
+            <div class="chart-head">
+              <div>
+                <span class="sym" id="c-sym">MCAT</span>
+                <span class="px" id="c-px">–</span>
+              </div>
+              <ul class="legend">
+                <li><i class="dot hold"></i>check, held</li>
+                <li><i class="dot fire"></i>check, fired</li>
+              </ul>
+            </div>
+            <svg id="chart" viewBox="0 0 800 320" preserveAspectRatio="none" role="img" aria-label="Price chart"></svg>
+            <figcaption id="c-cap">
+              Dots mark the prices where an order was checked. The levels themselves are not on this chart, because
+              nobody has them.
+            </figcaption>
+          </figure>
+          <aside class="feed-card">
+            <h3>What just happened</h3>
+            <ol id="feed" class="feed"></ol>
+          </aside>
+        </div>
+        <div class="table-card">
+          <h3>Orders</h3>
+          <div class="table-wrap">
+            <table id="orders">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Token</th>
+                  <th class="num">Size</th>
+                  <th class="num">Placed at</th>
+                  <th>Stop and target</th>
+                  <th class="num">Checks</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="try" class="try">
+        <div class="section-head">
+          <h2>Try it</h2>
+          <p>You need MetaMask or another browser wallet on BNB Smart Chain testnet, and a little test BNB for gas.
+            <a href="https://faucet.quicknode.com/bnb/testnet" rel="noopener">Free tBNB here.</a></p>
+        </div>
+        <div class="try-grid">
+          <div class="panel" id="wallet-panel">
+            <h3>1. Wallet</h3>
+            <p class="muted" id="w-status">Not connected.</p>
+            <button class="btn primary" id="connect">Connect wallet</button>
+            <dl class="balances" id="balances" hidden>
+              <div><dt>tBNB</dt><dd id="b-bnb">–</dd></div>
+              <div><dt>Test dollars</dt><dd id="b-usd">–</dd></div>
+              <div><dt id="b-sym">MCAT</dt><dd id="b-tok">–</dd></div>
+            </dl>
+            <button class="btn" id="faucet" disabled>Get 1,000 test dollars</button>
+          </div>
+
+          <div class="panel">
+            <h3>2. Buy a memecoin</h3>
+            <label>Token <select id="buy-token"></select></label>
+            <label>Spend (test dollars) <input id="buy-amt" type="number" min="1" step="1" value="200" /></label>
+            <button class="btn" id="buy" disabled>Buy</button>
+          </div>
+
+          <div class="panel wide">
+            <h3>3. Set a hidden exit</h3>
+            <div class="exit-grid">
+              <label>Token <select id="o-token"></select></label>
+              <label>Amount <span class="muted" id="o-amt-label">50% of your balance</span>
+                <input id="o-amt" type="range" min="5" max="100" step="5" value="50" />
+              </label>
+              <label class="toggle"><input type="checkbox" id="o-stop-on" checked /> Stop-loss
+                <span class="muted" id="o-stop-label">20% below</span>
+                <input id="o-stop" type="range" min="3" max="60" step="1" value="20" />
+              </label>
+              <label class="toggle"><input type="checkbox" id="o-tgt-on" /> Take-profit
+                <span class="muted" id="o-tgt-label">50% above</span>
+                <input id="o-tgt" type="range" min="5" max="300" step="5" value="50" />
+              </label>
+            </div>
+            <p class="private" id="o-preview">Your levels are encrypted in this browser before they are sent.</p>
+            <button class="btn primary" id="place" disabled>Encrypt and place</button>
+          </div>
+
+          <div class="panel wide">
+            <h3>4. Your orders</h3>
+            <p class="muted" id="mine-empty">Connect a wallet to see your orders.</p>
+            <ul class="mine" id="mine"></ul>
+            <div class="keeper">
+              <button class="btn" id="keep" disabled>Run the keeper</button>
+              <span class="muted">Anyone can check and settle orders. The keeper never learns a level, only the one-bit answer.</span>
+            </div>
+          </div>
+        </div>
+        <p class="toast" id="toast" role="status" aria-live="polite"></p>
+      </section>
+
+      <section id="how" class="how">
+        <div class="section-head">
+          <h2>How it works</h2>
+        </div>
+        <ol class="steps">
+          <li>
+            <h3>Encrypt</h3>
+            <p>Your browser encrypts a stop price and a target price under Zama’s network key and escrows your tokens with
+              them. Turning one off means encrypting 0 or the maximum, so nobody can tell which kind of order it is.</p>
+          </li>
+          <li>
+            <h3>Check on new extremes</h3>
+            <p>When the token’s 2-minute average price makes a new low or a new high since the last check, anyone can poke
+              the order. The contract compares both levels with that price under FHE and gets one encrypted bit: fire or hold.</p>
+          </li>
+          <li>
+            <h3>Reveal one bit</h3>
+            <p>The contract marks only that bit for public decryption. Zama’s threshold KMS decrypts it and signs the answer.
+              The levels themselves are never decrypted for anyone but you.</p>
+          </li>
+          <li>
+            <h3>Settle</h3>
+            <p>Anyone submits the signed answer. The contract checks the KMS signatures. Hold re-arms the order. Fire sells
+              the escrow on the curve with a slippage floor and pays 0.1% to whoever settled.</p>
+          </li>
+        </ol>
+
+        <div class="leaks">
+          <h3>What stays private, and what does not</h3>
+          <table>
+            <thead><tr><th>Information</th><th>Who can see it</th></tr></thead>
+            <tbody>
+              <tr><td>Your stop price and target price</td><td>Only you, after signing a decryption permit</td></tr>
+              <tr><td>Whether the order is a stop, a target or both</td><td>Only you</td></tr>
+              <tr><td>The result of each check</td><td>Everyone. One bit, at a price that was already a new low or high</td></tr>
+              <tr><td>Your address, the token and the size</td><td>Everyone (the escrow is a plain token transfer)</td></tr>
+              <tr><td>The sale, once it fires</td><td>Everyone. The level that triggered it is still not published</td></tr>
+            </tbody>
+          </table>
+          <p class="muted">A check that holds only says the stop is below the lowest price seen so far. Probing for a level
+            means moving the 2-minute average to a new extreme each time, at least a minute apart, with no idea whether a
+            level is even there.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div>
+        <img src="icon.svg" alt="" width="22" height="22" />
+        <span>Ripcord. Built for the BNB Chain Privacy Hackathon with Zama FHE.</span>
+      </div>
+      <ul id="contracts"></ul>
+    </footer>
+
+  </body>
+</html>

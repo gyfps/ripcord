@@ -1,0 +1,9 @@
+node_modules/
+artifacts/
+cache/
+types/
+coverage/
+.env*
+deployments/localhost.json
+docs/data/state.local.json
+*.key
